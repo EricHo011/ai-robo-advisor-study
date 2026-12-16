@@ -4,7 +4,7 @@
 window.EXP_CONFIG = {
   // 1) 部署 Google Apps Script 後取得的「網頁應用程式」網址（結尾是 /exec）
   //    留空時網頁會進入「示範模式」：可以完整走一遍，但資料不會被儲存。
-  GAS_URL: '',
+  GAS_URL: 'https://script.google.com/macros/s/AKfycbz_OtTwdRFh1eu5mITQ1Ifhrn7kHJeUXVDrt-RWSdM2FTktpvI-nr7DvACTUb21icAo/exec',
 
   // 2) 分組方式
   //    'balanced'：由 Apps Script 依四組目前人數分派到人數最少的一組（論文 3.2 節建議的做法）
