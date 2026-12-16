@@ -7,7 +7,7 @@
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.3.0';
+  var APP_VERSION = '1.3.1';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
@@ -118,7 +118,8 @@
     if (FORCE_GROUP) return Promise.resolve({ group: FORCE_GROUP, method: 'test_forced' });
     if (DEMO) return Promise.resolve({ group: randomGroup(), method: 'demo_random' });
     var mode = CFG.ASSIGNMENT_MODE === 'random' ? 'random' : 'balanced';
-    return gasGet({ action: 'assign', sid: state.sid, mode: mode, test: IS_TEST ? '1' : '0' })
+    // v1.3.1：分組改走 POST（部分手機瀏覽器的 GET 呼叫到不了 Apps Script）
+    return gasPost({ action: 'assign', sid: state.sid, mode: mode, test: IS_TEST ? '1' : '0' })
       .then(function (r) {
         if (r && r.ok && GROUPS[r.group_id]) return { group: r.group_id, method: r.method || mode };
         throw new Error('bad response');

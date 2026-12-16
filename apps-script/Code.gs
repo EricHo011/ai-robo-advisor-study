@@ -90,6 +90,7 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (body.action === 'submit') return json_(submit_(body.data || {}));
+    if (body.action === 'assign') return json_(assign_(String(body.sid || ''), body.mode === 'random' ? 'random' : 'balanced', String(body.test) === '1'));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
