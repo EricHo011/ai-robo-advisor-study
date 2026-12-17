@@ -1,13 +1,13 @@
 /* AI 理財機器人 2 × 2 實驗網頁（單頁式）
  * 流程：重複填答檢查 → 知情同意 →（可選）投資經驗篩選 → 分組 → 共同情境 → 確認投入
  *       → 六回合逐月投資模擬（每回合鎖定 5 秒；v1.3.0 起為券商 App 外觀、市場快訊、AI 顧問推播）→ 半年度績效報告（10 秒閱讀鎖定）
- *       → 問卷第一至第五部分 → 送出 → 實驗結束說明
+ *       → 問卷第一至第五部分（v1.4.0：MC1＋信任 → 配置意願 → 歸因 → 操弄檢定 → 背景）→ 送出 → 實驗結束說明
  */
 (function () {
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.3.1';
+  var APP_VERSION = '1.4.0';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
@@ -21,10 +21,10 @@
   };
   var ALLOCATION = {
     1: [['全球股票型 ETF', 55], ['全球投資等級債券 ETF', 40], ['高流動性現金', 5]],
-    3: [['全球股票型 ETF', 45], ['全球投資等級債券 ETF', 50], ['高流動性現金', 5]]
+    3: [['全球股票型 ETF', 55], ['全球投資等級債券 ETF', 40], ['高流動性現金', 5]]
   };
-  // 逐月模擬的資產配置（高透明組）：獲利組各月 55/40/5；虧損組第 4 個月起 45/50/5（與期末報告一致）
-  function roundAllocation(g, n) { return (GROUPS[g].outcome === 'loss' && n >= 4) ? ALLOCATION[3] : ALLOCATION[1]; }
+  // 逐月模擬的資產配置（高透明組）：v1.4.0 起兩組各月皆為 55/40/5（第 4 個月依目標權重再平衡，與期末報告一致）
+  function roundAllocation(g, n) { return GROUPS[g].outcome === 'loss' ? ALLOCATION[3] : ALLOCATION[1]; }
   var PART_ORDER = ['第一部分', '第二部分', '第三部分', '第四部分', '第五部分'];
   var NPARTS = PART_ORDER.length;
   // 結果歸因題（7 點兩極量表）兩端標示，取自題目中（1）（7）前之描述
