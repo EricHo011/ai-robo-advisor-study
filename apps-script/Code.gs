@@ -13,6 +13,7 @@
  *   Assignments      分組紀錄（用來平衡四組人數）
  *   Funds            真實基金每日淨值快取（v1.6.0；由 refreshFunds 每天自動更新）
  *
+ * v1.7.0 新增：作答資料多 4 欄（PT1–PT3 前測、pretest_seconds），加在最後面。
  * v1.6.0 新增：
  *   - 作答資料多 13 欄（KYC1–KYC8、風險分數與類型、KYC 秒數、基金資料來源與日期），加在最後面。
  *   - refreshFunds：從集保結算所「境外基金淨值」開放資料（政府資料開放平臺 11641）抓網站用到的 5 檔基金最新淨值。
@@ -49,7 +50,9 @@ var HEADERS = [
   'game_ui', 'news_shown',
   // v1.6.0 新增（KYC 與真實基金資料；放在最後，舊欄位位置不變）
   'KYC1', 'KYC2', 'KYC3', 'KYC4', 'KYC5', 'KYC6', 'KYC7', 'KYC8', 'risk_score', 'risk_type', 'kyc_seconds',
-  'fund_data_source', 'fund_data_date'
+  'fund_data_source', 'fund_data_date',
+  // v1.7.0 新增（前測：AI 理財信任傾向 3 題；放在最後，舊欄位位置不變）
+  'PT1', 'PT2', 'PT3', 'pretest_seconds'
 ];
 var SHEET_FUNDS = 'Funds';
 var FUND_HEADERS = ['key', 'fund_name', 'nav_date', 'nav', 'currency', 'isin', 'updated_at'];
@@ -67,7 +70,7 @@ var FUND_TARGETS = [
 var ASSIGN_HEADERS = ['assigned_at', 'session_id', 'group_id', 'method', 'is_test', 'completed_at'];
 
 // 各欄允許的值，避免有人亂送資料
-var LIKERT = ['MC2', 'MC3', 'MT1', 'MT2', 'MT3', 'CT1', 'CT2', 'CT3', 'CT4', 'AT1', 'AC1', 'AT2', 'AT3', 'AT4',
+var LIKERT = ['PT1', 'PT2', 'PT3', 'MC2', 'MC3', 'MT1', 'MT2', 'MT3', 'CT1', 'CT2', 'CT3', 'CT4', 'AT1', 'AC1', 'AT2', 'AT3', 'AT4',
   'AA1', 'AA2', 'AA3', 'AA4', 'FL1', 'FL2', 'FL3', 'RT1'];
 var BIPOLAR7 = ['AR1', 'AR2', 'AR3']; // 結果歸因題，7 點兩極量表
 var CHOICE_MAX = { MC1: 4, D1: 3, D2: 5, D3: 5, D4: 3, screen_D3: 5,

@@ -86,9 +86,15 @@ fieldset.q legend + * { clear: both; }
 .slider { padding: 4px 2px; }
 .slider-row { display: flex; align-items: center; gap: 8px; }
 .slider-row .end { font-size: .8rem; color: var(--muted); width: 34px; text-align: center; flex: none; }
-input[type=range] { flex: 1; height: 36px; accent-color: var(--brand); }
-input[type=range].untouched::-webkit-slider-thumb { opacity: 0; }
-input[type=range].untouched::-moz-range-thumb { opacity: 0; }
+/* v1.7.0：自訂滑桿外觀，所有瀏覽器（含 iPhone Safari）在沒碰之前都不顯示圓點 */
+input[type=range] { flex: 1; height: 36px; -webkit-appearance: none; appearance: none; background: transparent; touch-action: none; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--line); }
+input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 24px; height: 24px; margin-top: -9px; border-radius: 50%;
+  background: var(--brand); border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--brand); border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+input[type=range].untouched::-webkit-slider-thumb { opacity: 0; box-shadow: none; }
+input[type=range].untouched::-moz-range-thumb { opacity: 0; box-shadow: none; }
 .slider-row2 { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
 .slider-out { font-weight: 700; color: var(--brand); }
 .num-lab { display: flex; align-items: center; gap: 4px; }

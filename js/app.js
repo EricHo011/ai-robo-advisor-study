@@ -7,7 +7,7 @@
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.6.0';
+  var APP_VERSION = '1.7.0';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
@@ -159,6 +159,7 @@
       case 'screen': return pageScreen();
       case 'screen_out': return pageScreenOut();
       case 'assigning': return pageAssigning();
+      case 'pretest': return pagePretest();
       case 'scenario': return pageScenario();
       case 'kyc': return pageKyc();
       case 'invest': return pageInvest();
@@ -244,11 +245,29 @@
 
   function pageAssigning() {
     render([el('section', { class: 'card center' }, [el('p', { text: '系統準備中，請稍候…' }), el('div', { class: 'spinner' })])]);
-    if (state.group) { go('scenario'); return; }
+    if (state.group) { go('pretest'); return; }
     assignGroup().then(function (r) {
       state.group = r.group; state.assignMethod = r.method; state.t.assigned = now();
-      go('scenario');
+      go('pretest');
     });
+  }
+
+  // v1.7.0：前測（AI 理財信任傾向 3 題，於看到任何情境前作答；四組相同）
+  function pagePretest() {
+    var P0 = T.pretest;
+    if (!state.t.ptStart) { state.t.ptStart = now(); saveState(); }
+    var qs = P0.items.map(parseItem);
+    var msg = el('p', { class: 'err', role: 'alert' });
+    render([el('section', { class: 'card' }, [el('h1', { text: P0.title }), el('p', { class: 'note', text: P0.intro })]
+      .concat(qs.map(function (q) { return questionBlock(q); })).concat([msg,
+      el('button', { class: 'btn', text: '下一頁', onclick: function () {
+        var missing = qs.filter(function (q) { return state.answers[q.id] == null; });
+        if (missing.length) {
+          missing.forEach(function (q) { document.getElementById('q_' + q.id).classList.add('missing'); });
+          msg.textContent = '尚有 ' + missing.length + ' 題未作答，請完成後再繼續。'; return;
+        }
+        state.t.ptEnd = now(); go('scenario');
+      } })]))]);
   }
 
   function pageScenario() {
@@ -706,6 +725,16 @@
         out.textContent = v + '%（約新台幣 ' + v + ' 萬元）';
         setAns(v);
       }
+      // v1.7.0：沒碰之前不顯示圓點；第一次點在軌道上時，直接以點的位置為值（不會先跳到 50%）
+      function fromPointer(clientX) {
+        var r = range.getBoundingClientRect && range.getBoundingClientRect();
+        if (!r || !r.width) return null;
+        return Math.max(0, Math.min(100, (clientX - r.left) / r.width * 100));
+      }
+      range.addEventListener('pointerdown', function (e) {
+        if (!range.classList.contains('untouched')) return;
+        var v = fromPointer(e.clientX); if (v != null) setV(v, 'range');
+      });
       range.addEventListener('input', function () { setV(Number(range.value), 'range'); });
       range.addEventListener('change', function () { setV(Number(range.value), 'range'); });
       range.addEventListener('pointerup', function () { setV(Number(range.value), 'range'); });
@@ -785,6 +814,7 @@
       game_ui: (T.game && T.game.ui_version) || '',
       risk_score: (state.kyc && state.kyc.score) || '', risk_type: (state.kyc && state.kyc.type) || '',
       kyc_seconds: secs(t.kycStart, t.kycEnd),
+      pretest_seconds: secs(t.ptStart, t.ptEnd),
       fund_data_source: state.fundLive ? 'live' : 'snapshot',
       fund_data_date: state.fundLive ? String(state.fundLive.updated_at || '').slice(0, 19) : '',
       news_shown: state.group ? ((GROUPS[state.group].transparency === 'high' || CFG.NEWS_FOR_LOW_TRANSPARENCY !== false) ? 1 : 0) : '',
@@ -794,6 +824,7 @@
       viewport_width: window.innerWidth
     };
     T.items.forEach(function (it) { data[it.id] = a[it.id] != null ? a[it.id] : ''; });
+    (T.pretest ? T.pretest.items : []).forEach(function (it) { data[it.id] = a[it.id] != null ? a[it.id] : ''; });
     (T.kyc ? T.kyc.items : []).forEach(function (it) { data[it.id] = (state.kyc && state.kyc.answers && state.kyc.answers[it.id]) || ''; });
     data.MC1_correct = a.MC1 ? ((info.outcome === 'gain' && a.MC1 === 1) || (info.outcome === 'loss' && a.MC1 === 2) ? 1 : 0) : '';
     data.AC1_pass = a.AC1 ? (a.AC1 === 2 ? 1 : 0) : '';
@@ -853,7 +884,7 @@
   }
 
   function warnLeave(e) {
-    if (['kyc', 'invest', 'round', 'report', 'q1', 'q2', 'q3', 'q4', 'q5', 'submit'].indexOf(state.step) >= 0) { e.preventDefault(); e.returnValue = ''; }
+    if (['pretest', 'scenario', 'kyc', 'invest', 'round', 'report', 'q1', 'q2', 'q3', 'q4', 'q5', 'submit'].indexOf(state.step) >= 0) { e.preventDefault(); e.returnValue = ''; }
   }
   window.addEventListener('beforeunload', warnLeave);
 
