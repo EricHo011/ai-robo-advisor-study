@@ -7,7 +7,7 @@
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.4.0';
+  var APP_VERSION = '1.4.1';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
