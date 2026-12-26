@@ -199,3 +199,13 @@ input[type=range].untouched::-moz-range-thumb { opacity: 0; }
 .notice-head { display: flex; justify-content: space-between; font-size: .75rem; color: var(--muted); }
 .notice-tag { font-weight: 700; color: var(--brand); }
 .row p.notice-title { font-weight: 700; }
+
+/* v1.6.0：KYC、建議基金、基金明細 */
+.fund-list { list-style: none; margin: 4px 0 8px; padding: 0; }
+.fund-list li { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.fund-name { font-weight: 600; font-size: .9rem; }
+.fund-meta { font-size: .75rem; color: var(--muted); }
+.fund-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.fund-table th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); padding: 4px 2px; }
+.fund-table td { border-bottom: 1px solid var(--line); padding: 6px 2px; vertical-align: top; }
+.fund-table td:not(:first-child), .fund-table th:not(:first-child) { white-space: nowrap; text-align: right; }

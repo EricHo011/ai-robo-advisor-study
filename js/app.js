@@ -7,7 +7,7 @@
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.5.0';
+  var APP_VERSION = '1.6.0';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
@@ -19,12 +19,35 @@
     3: { outcome: 'loss', transparency: 'high' },
     4: { outcome: 'loss', transparency: 'low' }
   };
-  var ALLOCATION = {
-    1: [['全球股票型 ETF', 55], ['全球投資等級債券 ETF', 40], ['高流動性現金', 5]],
-    3: [['全球股票型 ETF', 55], ['全球投資等級債券 ETF', 40], ['高流動性現金', 5]]
-  };
-  // 逐月模擬的資產配置（高透明組）：v1.4.0 起兩組各月皆為 55/40/5（第 4 個月依目標權重再平衡，與期末報告一致）
-  function roundAllocation(g, n) { return GROUPS[g].outcome === 'loss' ? ALLOCATION[3] : ALLOCATION[1]; }
+  // v1.6.0：依 8 題 KYC 結果（保守／穩健／積極）給不同的基金組合；各組逐月盈虧路徑不受風險屬性影響
+  var SLEEVES = ['股票型基金', '債券型基金', '貨幣市場基金'];
+  function riskType() { return (state.kyc && state.kyc.type) || '穩健'; }
+  function typedAlloc() {
+    var rt = (T.game.risk_types || {})[riskType()] || { alloc: [55, 40, 5] };
+    return SLEEVES.map(function (n, i) { return [n, rt.alloc[i]]; });
+  }
+  // 文案中「穩健型、55/40/5、8.2%」等為穩健型版本，依受試者風險屬性換成對應數字（四組換法相同）
+  function P(text) {
+    var t = riskType(), rt = (T.game.risk_types || {})[t];
+    if (!rt || t === '穩健') return text;
+    var a = rt.alloc;
+    return String(text)
+      .replace(/55\/40\/5/g, a.join('/'))
+      .replace(/股票型基金 55%、債券型基金 40%、貨幣市場基金 5%/g, '股票型基金 ' + a[0] + '%、債券型基金 ' + a[1] + '%、貨幣市場基金 ' + a[2] + '%')
+      .replace(/8\.2%/g, rt.vol)
+      .replace(/穩健/g, t);
+  }
+  function roundAllocation(g, n) { return typedAlloc(); }
+  function fundInfo(key) {
+    var f = (T.game.funds || []).filter(function (x) { return x.key === key; })[0] || {};
+    var live = state.fundLive && state.fundLive.funds && state.fundLive.funds[key];
+    var o = {}; Object.keys(f).forEach(function (k) { o[k] = f[k]; });
+    if (live && live.nav) { o.nav = Number(live.nav); o.nav_date = live.date || o.nav_date; o.live = true; }
+    return o;
+  }
+  function portfolio() { return ((T.game.portfolios || {})[riskType()] || []).map(function (p) { var f = fundInfo(p[0]); f.weight = p[1]; return f; }); }
+  function fmtNav(f) { return (f.nav != null ? Number(f.nav).toFixed(2) : '—') + ' ' + (f.ccy || '') + '（' + (f.nav_date || '') + '）'; }
+
   var PART_ORDER = ['第一部分', '第二部分', '第三部分', '第四部分', '第五部分'];
   var NPARTS = PART_ORDER.length;
   // 結果歸因題（7 點兩極量表）兩端標示，取自題目中（1）（7）前之描述
@@ -137,6 +160,7 @@
       case 'screen_out': return pageScreenOut();
       case 'assigning': return pageAssigning();
       case 'scenario': return pageScenario();
+      case 'kyc': return pageKyc();
       case 'invest': return pageInvest();
       case 'round': return pageRound();
       case 'report': return pageReport();
@@ -231,7 +255,7 @@
     render([el('section', { class: 'card' }, [
       el('h1', { text: '情境說明' }),
       el('p', { class: 'lead', text: T.scenario }),
-      el('button', { class: 'btn', text: '開啟 App', onclick: function () { go('invest'); } })
+      el('button', { class: 'btn', text: '開啟 App', onclick: function () { go('kyc'); } })
     ])]);
   }
 
@@ -260,7 +284,7 @@
       el('div', { class: 'app-bar' }, [el('div', { class: 'app-logo', text: '智' }), el('div', { class: 'app-title' }, [
         el('div', { class: 'app-name', text: opts.title || '智富 AI 理財機器人' }), el('div', { class: 'app-sub', text: sub })]),
         opts.date ? el('div', { class: 'app-date', text: opts.date }) : null]),
-      opts.account === false ? null : el('div', { class: 'acct' }, [el('span', { text: G.account_name }), el('span', { class: 'acct-no', text: G.account_no })])
+      opts.account === false ? null : el('div', { class: 'acct' }, [el('span', { text: P(G.account_name) }), el('span', { class: 'acct-no', text: G.account_no })])
     ];
     if (opts.push) kids.push(opts.push);
     kids.push(el('div', { class: 'app-body' }, rows));
@@ -281,6 +305,48 @@
     return btn;
   }
 
+  // ---------- v1.6.0：KYC 風險屬性評估（8 題，四組相同） ----------
+  function fetchFunds() {
+    if (DEMO || state.fundLive || fetchFunds.busy) return;
+    fetchFunds.busy = true;
+    gasPost({ action: 'funds' }).then(function (r) {
+      if (r && r.ok && r.funds && Object.keys(r.funds).length) { state.fundLive = { funds: r.funds, updated_at: r.updated_at || '', source: r.source || '' }; saveState(); }
+    }).catch(function () {}).then(function () { fetchFunds.busy = false; });
+  }
+  function pageKyc() {
+    var K = T.kyc; fetchFunds();
+    if (!state.t.kycStart) { state.t.kycStart = now(); saveState(); }
+    var ans = (state.kyc && state.kyc.answers) || {};
+    var msg = el('p', { class: 'err', role: 'alert' });
+    var boxes = K.items.map(function (it, qi) {
+      var list = el('div', { class: 'choices' });
+      it.options.forEach(function (o, idx) {
+        var v = idx + 1, id = it.id + '_' + v;
+        var inp = el('input', { type: 'radio', name: it.id, id: id, value: v });
+        if (ans[it.id] === v) inp.checked = true;
+        var lab = el('label', { for: id, class: 'ch' + (ans[it.id] === v ? ' on' : '') }, [inp, el('span', { text: o })]);
+        inp.addEventListener('change', function () {
+          ans[it.id] = v; state.kyc = { answers: ans }; saveState();
+          Array.prototype.forEach.call(list.querySelectorAll('label'), function (l) { l.classList.remove('on'); });
+          lab.classList.add('on');
+        });
+        list.appendChild(lab);
+      });
+      return el('fieldset', { class: 'q', id: 'q_' + it.id }, [el('legend', { text: (qi + 1) + '. ' + it.text }), list]);
+    });
+    render([
+      el('section', { class: 'card' }, [el('h1', { text: K.title }), el('p', { class: 'note', text: K.intro })].concat(boxes).concat([msg,
+        el('button', { class: 'btn', text: '送出評估', onclick: function () {
+          var missing = K.items.filter(function (it) { return !ans[it.id]; });
+          boxes.forEach(function (b, i) { b.classList.toggle('missing', !ans[K.items[i].id]); });
+          if (missing.length) { msg.textContent = '尚有 ' + missing.length + ' 題未作答，請完成後再繼續。'; return; }
+          var score = K.items.reduce(function (sum, it) { return sum + ans[it.id]; }, 0), type = '穩健';
+          Object.keys(K.cutoffs).forEach(function (k) { if (score >= K.cutoffs[k][0] && score <= K.cutoffs[k][1]) type = k; });
+          state.kyc = { answers: ans, score: score, type: type }; state.t.kycEnd = now(); go('invest');
+        } })]))
+    ]);
+  }
+
   // v1.5.0：參考國內銀行機器人理財常見流程，改為「3 步設定」畫面（四組完全相同；不顯示配置權重與費率，
   // 因為那兩項屬於高透明組的揭露內容）
   function setupStep(no, title, rows) {
@@ -295,8 +361,12 @@
       el('section', { class: 'card' }, [el('p', { class: 'note', text: '請確認下方 3 步設定內容後，按下「確認投入」。' })]),
       appShell('機器人理財｜簡單 3 步設定', [
         setupStep(1, '設定投資目標', [kv('投資目標', S.goal || '資產增值'), kv('投資期間', S.horizon || '中長期')]),
-        setupStep(2, '確認風險屬性', [kv('風險屬性', S.risk || '穩健型'), kv('評估依據', S.risk_basis || '您先前填寫之風險評估問卷')]),
-        setupStep(3, '確認投資方案', [kv('投資方案', S.plan || '智富 AI 穩健型組合'), kv('方案特色', S.feature || 'AI 每日監控，自動配置管理'),
+        setupStep(2, '確認風險屬性', [kv('風險屬性', riskType() + '型（' + ((state.kyc && state.kyc.score) || '') + ' 分）'), kv('評估依據', S.risk_basis || '風險屬性評估')]),
+        setupStep(3, '確認投資方案', [kv('投資方案', P(S.plan || '智富 AI 穩健型組合')), kv('方案特色', S.feature || 'AI 每日監控，自動配置管理'),
+          el('div', { class: 'row-label', text: 'AI 建議基金（' + portfolio().length + ' 檔）' }),
+          el('ul', { class: 'fund-list' }, portfolio().map(function (f) {
+            return el('li', {}, [el('div', { class: 'fund-name', text: f.name }), el('div', { class: 'fund-meta', text: f.category + '｜' + f.rr + '｜最新淨值 ' + fmtNav(f) })]);
+          })),
           kv('投資方式', '單筆投入'), el('div', { class: 'big' }, [el('span', { class: 'amount', text: fmtNT(100000) })]),
           kv('交易日期', '今天 ' + fmtDate(new Date(now())))])
       ], { tab: 1 }),
@@ -395,7 +465,7 @@
     }
 
     // 3) AI 顧問訊息（對話框）；內容與 v1.2.0 相同，只改呈現方式
-    var msgs = high ? ['本月決策：' + G.decision[n - 1] + '。', G.notes[info.outcome][n - 1]] : [G.low_text.replace(/^系統運作說明：/, '')];
+    var msgs = high ? ['本月決策：' + G.decision[n - 1] + '。', P(G.notes[info.outcome][n - 1])] : [G.low_text.replace(/^系統運作說明：/, '')];
     var chat = el('div', { class: 'row chat', id: 'ai-chat' }, [
       el('div', { class: 'chat-head' }, [el('span', { class: 'chat-ava', text: 'AI' }), el('span', { text: 'AI 理財顧問' }), el('span', { class: 'news-date', text: dateStr })]),
       el('div', { class: 'row-label sr', text: high ? 'AI 本月決策' : '系統運作說明' })
@@ -411,11 +481,19 @@
         el('p', { text: '調整後配置：' + roundAllocation(g, n).map(function (a) { return a[0] + ' ' + a[1] + '%'; }).join('、') + '。' })]));
     }
     if (high) {
-      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '同類型穩健股債平衡基準' }),
+      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: P('同類型穩健股債平衡基準') }),
         el('p', { text: '累積報酬率 ' + G.benchmark_cum[info.outcome][n - 1] + '（本組合 ' + pct(cum / 1000) + '）' })]));
       var alloc = roundAllocation(g, n);
       rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '目前資產配置權重' }),
         el('p', { text: alloc.map(function (a) { return a[0] + ' ' + a[1] + '%'; }).join('、') + '。' }), pieChart(alloc, 'gamePieInteractions')]));
+      // v1.6.0：高透明組另列持有基金明細（權重、風險等級、經理費、最新淨值、今年以來報酬）
+      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '持有基金明細' }),
+        el('table', { class: 'fund-table' }, [el('thead', {}, [el('tr', {}, ['基金', '權重', '等級', '經理費'].map(function (h) { return el('th', { text: h }); }))]),
+          el('tbody', {}, portfolio().map(function (f) {
+            return el('tr', {}, [el('td', {}, [el('div', { text: f.name }), el('div', { class: 'fund-meta', text: '淨值 ' + fmtNav(f) + '｜今年以來 ' + f.ytd + '（' + f.ytd_date + '）' })]),
+              el('td', { text: f.weight + '%' }), el('td', { text: f.rr }), el('td', { text: f.fee })]);
+          }))]),
+        el('p', { class: 'fund-meta', text: '基金資料來源：公開資料（' + (state.fundLive ? '淨值每日更新' : '資料日期如上') + '）。' })]));
       if (n === 1) rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '透明費用揭露' }), el('p', { text: G.fee })]));
     }
 
@@ -508,7 +586,7 @@
     var G = T.groups[g], info = GROUPS[g];
     var up = info.outcome === 'gain';
     var rows = G.bullets.map(function (raw) {
-      var parts = splitLabel(displayBullet(raw)), label = parts[0], body = parts[1];
+      var parts = splitLabel(displayBullet(P(raw))), label = parts[0], body = parts[1];
       var row = el('div', { class: 'row' }, [el('div', { class: 'row-label', text: label })]);
       if (label.indexOf('總資產') >= 0) {
         var m = body.match(/^(NT\$ [\d,]+)(.*)$/);
@@ -518,7 +596,7 @@
         row.appendChild(el('div', { class: 'big ' + (up ? 'up' : 'down') }, [el('span', { class: 'amount', text: m2 ? m2[1] : body }), el('span', { class: 'sub', text: m2 ? m2[2] : '' })]));
       } else if (label.indexOf('資產配置權重') >= 0) {
         row.appendChild(el('p', { text: body }));
-        row.appendChild(pieChart(ALLOCATION[g]));
+        row.appendChild(pieChart(typedAlloc()));
       } else {
         row.appendChild(el('p', { text: body }));
       }
@@ -527,8 +605,8 @@
     // v1.5.0：報告開頭加上報告期間、投資方案與風險屬性（四組相同）
     var S = T.game.setup || {};
     rows.unshift(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '報告資訊' }),
-      kv('報告期間', fmtDate(monthDate(0)) + '－' + fmtDate(monthDate(NROUNDS))), kv('投資方案', S.plan || '智富 AI 穩健型組合'), kv('風險屬性', S.risk || '穩健型')]));
-    var header = (G.header || '').replace(/^【|】$/g, '').split('｜');
+      kv('報告期間', fmtDate(monthDate(0)) + '－' + fmtDate(monthDate(NROUNDS))), kv('投資方案', P(S.plan || '智富 AI 穩健型組合')), kv('風險屬性', riskType() + '型')]));
+    var header = P(G.header || '').replace(/^【|】$/g, '').split('｜');
     return appShell(header[1] || '', rows, { title: header[0] || '', date: fmtDate(monthDate(NROUNDS)) });
   }
 
@@ -705,6 +783,10 @@
       game_hidden_seconds: state.gameHiddenMs ? Math.round(state.gameHiddenMs / 10) / 100 : 0,
       game_pie_interactions: state.gamePieInteractions || 0,
       game_ui: (T.game && T.game.ui_version) || '',
+      risk_score: (state.kyc && state.kyc.score) || '', risk_type: (state.kyc && state.kyc.type) || '',
+      kyc_seconds: secs(t.kycStart, t.kycEnd),
+      fund_data_source: state.fundLive ? 'live' : 'snapshot',
+      fund_data_date: state.fundLive ? String(state.fundLive.updated_at || '').slice(0, 19) : '',
       news_shown: state.group ? ((GROUPS[state.group].transparency === 'high' || CFG.NEWS_FOR_LOW_TRANSPARENCY !== false) ? 1 : 0) : '',
       prior_completion_flag: state.priorFlag ? 1 : 0,
       screen_D3: a.screen_D3 || '',
@@ -712,6 +794,7 @@
       viewport_width: window.innerWidth
     };
     T.items.forEach(function (it) { data[it.id] = a[it.id] != null ? a[it.id] : ''; });
+    (T.kyc ? T.kyc.items : []).forEach(function (it) { data[it.id] = (state.kyc && state.kyc.answers && state.kyc.answers[it.id]) || ''; });
     data.MC1_correct = a.MC1 ? ((info.outcome === 'gain' && a.MC1 === 1) || (info.outcome === 'loss' && a.MC1 === 2) ? 1 : 0) : '';
     data.AC1_pass = a.AC1 ? (a.AC1 === 2 ? 1 : 0) : '';
     var lik = ['MC2', 'MC3', 'MT1', 'MT2', 'MT3', 'CT1', 'CT2', 'CT3', 'CT4', 'AT1', 'AT2', 'AT3', 'AT4', 'AA1', 'AA2', 'AA3', 'AA4', 'FL1', 'FL2', 'FL3']
@@ -770,7 +853,7 @@
   }
 
   function warnLeave(e) {
-    if (['invest', 'round', 'report', 'q1', 'q2', 'q3', 'q4', 'q5', 'submit'].indexOf(state.step) >= 0) { e.preventDefault(); e.returnValue = ''; }
+    if (['kyc', 'invest', 'round', 'report', 'q1', 'q2', 'q3', 'q4', 'q5', 'submit'].indexOf(state.step) >= 0) { e.preventDefault(); e.returnValue = ''; }
   }
   window.addEventListener('beforeunload', warnLeave);
 

@@ -11,6 +11,12 @@
  *   Responses        正式資料（每位完成者一列）
  *   Responses_TEST   測試資料（網址加 ?test=1 時寫入這裡，不影響正式分組人數）
  *   Assignments      分組紀錄（用來平衡四組人數）
+ *   Funds            真實基金每日淨值快取（v1.6.0；由 refreshFunds 每天自動更新）
+ *
+ * v1.6.0 新增：
+ *   - 作答資料多 13 欄（KYC1–KYC8、風險分數與類型、KYC 秒數、基金資料來源與日期），加在最後面。
+ *   - refreshFunds：從集保結算所「境外基金淨值」開放資料（政府資料開放平臺 11641）抓網站用到的 5 檔基金最新淨值。
+ *   - setupFundsTrigger：建立每天自動執行 refreshFunds 的觸發條件（只要執行一次）。
  */
 
 var CONFIG = {
@@ -40,7 +46,23 @@ var HEADERS = [
   'round1_seconds', 'round2_seconds', 'round3_seconds', 'round4_seconds', 'round5_seconds', 'round6_seconds',
   'game_hidden_seconds', 'game_pie_interactions',
   // v1.3.0 新增（放在最後，舊欄位位置不變）
-  'game_ui', 'news_shown'
+  'game_ui', 'news_shown',
+  // v1.6.0 新增（KYC 與真實基金資料；放在最後，舊欄位位置不變）
+  'KYC1', 'KYC2', 'KYC3', 'KYC4', 'KYC5', 'KYC6', 'KYC7', 'KYC8', 'risk_score', 'risk_type', 'kyc_seconds',
+  'fund_data_source', 'fund_data_date'
+];
+var SHEET_FUNDS = 'Funds';
+var FUND_HEADERS = ['key', 'fund_name', 'nav_date', 'nav', 'currency', 'isin', 'updated_at'];
+// 集保結算所「境外基金淨值」開放資料（每日更新，CSV：基金代碼、基金名稱、日期、基金淨值(金額)、ISINCODE、計價幣別…）
+var FUND_SOURCE_URL = 'https://opendata.tdcc.com.tw/getOD.ashx?id=3-4';
+var FUND_SOURCE_NAME = '集保結算所境外基金淨值開放資料';
+// 網站用到的基金：名稱必須包含 req 全部字詞、不可包含 exc 任一字詞；同時符合多列時，含 pref 字詞越多者優先，再取最新日期
+var FUND_TARGETS = [
+  { key: 'gdiv',  req: ['摩根', '環球股息'],     pref: ['A股', '美元', '累計'],       exc: ['對沖', '派息', '分派', '歐元', '數位', '澳幣', '人民幣'] },
+  { key: 'asean', req: ['摩根', '東協'],         pref: ['美元', '累計'],              exc: ['數位', 'F級別', '分派', '派息', '澳幣', '人民幣', '新加坡幣'] },
+  { key: 'gcorp', req: ['摩根', '環球企業債券'], pref: ['A股', '美元', '累計'],       exc: ['對沖', '派息', '分派', '歐元', '數位'] },
+  { key: 'ggov',  req: ['摩根', '環球政府債券'], pref: ['A股', '美元對沖', '累計'],   exc: ['派息', '分派', '數位'] },
+  { key: 'usdmm', req: ['摩根', '美元', '貨幣'], pref: ['A股', '累計', '浮動'],       exc: ['數位', '分派', '派息'] }
 ];
 var ASSIGN_HEADERS = ['assigned_at', 'session_id', 'group_id', 'method', 'is_test', 'completed_at'];
 
@@ -48,13 +70,15 @@ var ASSIGN_HEADERS = ['assigned_at', 'session_id', 'group_id', 'method', 'is_tes
 var LIKERT = ['MC2', 'MC3', 'MT1', 'MT2', 'MT3', 'CT1', 'CT2', 'CT3', 'CT4', 'AT1', 'AC1', 'AT2', 'AT3', 'AT4',
   'AA1', 'AA2', 'AA3', 'AA4', 'FL1', 'FL2', 'FL3', 'RT1'];
 var BIPOLAR7 = ['AR1', 'AR2', 'AR3']; // 結果歸因題，7 點兩極量表
-var CHOICE_MAX = { MC1: 4, D1: 3, D2: 5, D3: 5, D4: 3, screen_D3: 5 };
+var CHOICE_MAX = { MC1: 4, D1: 3, D2: 5, D3: 5, D4: 3, screen_D3: 5,
+  KYC1: 4, KYC2: 4, KYC3: 4, KYC4: 4, KYC5: 4, KYC6: 4, KYC7: 4, KYC8: 4 };
 
 function setup() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSheet_(ss, SHEET_RESP, HEADERS);
   ensureSheet_(ss, SHEET_TEST, HEADERS);
   ensureSheet_(ss, SHEET_ASSIGN, ASSIGN_HEADERS);
+  ensureSheet_(ss, SHEET_FUNDS, FUND_HEADERS);
   return 'OK';
 }
 
@@ -90,6 +114,7 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (body.action === 'submit') return json_(submit_(body.data || {}));
+    if (body.action === 'funds') return json_(getFunds_());
     if (body.action === 'assign') return json_(assign_(String(body.sid || ''), body.mode === 'random' ? 'random' : 'balanced', String(body.test) === '1'));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
@@ -160,6 +185,8 @@ function clean_(d) {
   });
   if (out.AA_Ratio !== '' && !(Number(out.AA_Ratio) >= 0 && Number(out.AA_Ratio) <= 100)) out.AA_Ratio = 'INVALID';
   if (out.group_id !== '' && [1, 2, 3, 4].indexOf(Number(out.group_id)) < 0) out.group_id = 'INVALID';
+  if (out.risk_type !== '' && ['保守', '穩健', '積極'].indexOf(String(out.risk_type)) < 0) out.risk_type = 'INVALID';
+  if (out.risk_score !== '' && !(Number(out.risk_score) >= 8 && Number(out.risk_score) <= 32)) out.risk_score = 'INVALID';
   return out;
 }
 
@@ -207,4 +234,77 @@ function showCounts() {
     if (r[5] !== '') done[Number(r[2])]++;
   });
   for (var g = 1; g <= 4; g++) Logger.log('組別 ' + g + '：已完成 ' + done[g] + ' / 已分派 ' + all[g]);
+}
+
+// ---------- v1.6.0：真實基金每日淨值 ----------
+
+/** 抓最新淨值寫進 Funds 工作表。可在編輯器手動執行，執行紀錄會列出每檔基金對到的名稱。 */
+function refreshFunds() {
+  var res = UrlFetchApp.fetch(FUND_SOURCE_URL, { muteHttpExceptions: true, followRedirects: true });
+  if (res.getResponseCode() !== 200) throw new Error('來源回應 ' + res.getResponseCode());
+  var blob = res.getBlob(), text = blob.getDataAsString('UTF-8');
+  if (text.indexOf('基金名稱') < 0) text = blob.getDataAsString('Big5'); // 若來源改用 Big5 編碼
+  text = text.replace(/^\uFEFF/, '');
+  var rows = Utilities.parseCsv(text);
+  if (!rows.length) throw new Error('來源沒有資料');
+  var h = rows[0].map(function (x) { return String(x).trim(); });
+  function col(name) { for (var i = 0; i < h.length; i++) if (h[i].indexOf(name) >= 0) return i; return -1; }
+  var iName = col('基金名稱'), iDate = col('日期'), iNav = col('淨值'), iIsin = col('ISIN'), iCcy = col('幣別');
+  if (iName < 0 || iDate < 0 || iNav < 0) throw new Error('欄位名稱和預期不同：' + h.join(','));
+  var now = new Date(), out = [];
+  FUND_TARGETS.forEach(function (t) {
+    var best = null;
+    for (var r = 1; r < rows.length; r++) {
+      var name = String(rows[r][iName] || '');
+      if (!t.req.every(function (w) { return name.indexOf(w) >= 0; })) continue;
+      if (t.exc.some(function (w) { return name.indexOf(w) >= 0; })) continue;
+      var score = t.pref.filter(function (w) { return name.indexOf(w) >= 0; }).length;
+      var date = String(rows[r][iDate] || '').replace(/\D/g, '');
+      var nav = Number(String(rows[r][iNav] || '').replace(/,/g, ''));
+      if (!(nav > 0)) continue;
+      if (!best || score > best.score || (score === best.score && date > best.date)) {
+        best = { score: score, date: date, nav: nav, name: name, isin: iIsin >= 0 ? rows[r][iIsin] : '', ccy: iCcy >= 0 ? rows[r][iCcy] : '' };
+      }
+    }
+    if (best) {
+      var d = best.date.length === 8 ? best.date.slice(0, 4) + '/' + best.date.slice(4, 6) + '/' + best.date.slice(6) : best.date;
+      out.push([t.key, best.name, d, best.nav, best.ccy, best.isin, now]);
+      Logger.log(t.key + ' → ' + best.name + '｜' + d + '｜' + best.nav);
+    } else {
+      Logger.log(t.key + ' → 找不到符合的基金，網站會改用內建資料');
+    }
+  });
+  if (!out.length) throw new Error('5 檔基金都對不到，網站會繼續使用內建資料');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ensureSheet_(ss, SHEET_FUNDS, FUND_HEADERS);
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, FUND_HEADERS.length).clearContent();
+  sh.getRange(2, 1, out.length, FUND_HEADERS.length).setValues(out);
+  CacheService.getScriptCache().remove('funds_v1');
+  return out.length + ' 檔基金已更新';
+}
+
+/** 網站讀取基金淨值（action: 'funds'） */
+function getFunds_() {
+  var cache = CacheService.getScriptCache(), hit = cache.get('funds_v1');
+  if (hit) return JSON.parse(hit);
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_FUNDS);
+  var rows = sh && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, FUND_HEADERS.length).getValues() : [];
+  var funds = {}, updated = '';
+  rows.forEach(function (r) {
+    if (!r[0]) return;
+    funds[String(r[0])] = { name: String(r[1]), date: String(r[2]), nav: Number(r[3]), ccy: String(r[4]) };
+    if (r[6] instanceof Date) updated = r[6].toISOString();
+  });
+  var out = { ok: true, source: FUND_SOURCE_NAME, updated_at: updated, funds: funds };
+  cache.put('funds_v1', JSON.stringify(out), 600);
+  return out;
+}
+
+/** 只要執行一次：每天晚上 8 點左右自動更新基金淨值（境外基金淨值通常傍晚後公布） */
+function setupFundsTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (tr) {
+    if (tr.getHandlerFunction() === 'refreshFunds') ScriptApp.deleteTrigger(tr);
+  });
+  ScriptApp.newTrigger('refreshFunds').timeBased().everyDays(1).atHour(20).create();
+  return refreshFunds();
 }
