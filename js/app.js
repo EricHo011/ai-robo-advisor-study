@@ -7,7 +7,7 @@
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.4.1';
+  var APP_VERSION = '1.5.0';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
@@ -281,15 +281,25 @@
     return btn;
   }
 
+  // v1.5.0：參考國內銀行機器人理財常見流程，改為「3 步設定」畫面（四組完全相同；不顯示配置權重與費率，
+  // 因為那兩項屬於高透明組的揭露內容）
+  function setupStep(no, title, rows) {
+    return el('div', { class: 'row step' }, [
+      el('div', { class: 'step-head' }, [el('span', { class: 'step-no', text: String(no) }), el('span', { class: 'step-title', text: title }), el('span', { class: 'step-ok', text: '已完成' })])
+    ].concat(rows));
+  }
+  function kv(k, v) { return el('div', { class: 'kv' }, [el('span', { class: 'kv-k', text: k }), el('span', { class: 'kv-v', text: v })]); }
   function pageInvest() {
+    var S = T.game.setup || {};
     render([
-      el('section', { class: 'card' }, [el('p', { class: 'note', text: '請確認下方投資內容後，按下「確認投入」。' })]),
-      appShell('新增投資', [
-        el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '投資內容' }), el('p', { text: T.game.start_text })]),
-        el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '投入金額' }),
-          el('div', { class: 'big' }, [el('span', { class: 'amount', text: fmtNT(100000) })])]),
-        el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '交易日期' }), el('p', { text: '今天 ' + fmtDate(new Date(now())) })])
-      ], { tab: 0 }),
+      el('section', { class: 'card' }, [el('p', { class: 'note', text: '請確認下方 3 步設定內容後，按下「確認投入」。' })]),
+      appShell('機器人理財｜簡單 3 步設定', [
+        setupStep(1, '設定投資目標', [kv('投資目標', S.goal || '資產增值'), kv('投資期間', S.horizon || '中長期')]),
+        setupStep(2, '確認風險屬性', [kv('風險屬性', S.risk || '穩健型'), kv('評估依據', S.risk_basis || '您先前填寫之風險評估問卷')]),
+        setupStep(3, '確認投資方案', [kv('投資方案', S.plan || '智富 AI 穩健型組合'), kv('方案特色', S.feature || 'AI 每日監控，自動配置管理'),
+          kv('投資方式', '單筆投入'), el('div', { class: 'big' }, [el('span', { class: 'amount', text: fmtNT(100000) })]),
+          kv('交易日期', '今天 ' + fmtDate(new Date(now())))])
+      ], { tab: 1 }),
       el('div', { class: 'report-foot' }, [el('button', { class: 'btn', text: '確認投入 NT$ 100,000', onclick: function () {
         state.t.investConfirm = now(); state.t.gameStart = state.t.investConfirm; state.round = 1; go('round');
       } })])
@@ -359,21 +369,22 @@
     var high = info.transparency === 'high';
     var dateStr = fmtDate(monthDate(n));
 
-    // 1) 總資產（跳動）＋本月損益
+    // 1) 我的投資組合總覽（v1.5.0 銀行 App 版面；資訊與 v1.4 相同：總資產、本月損益、累積報酬、期初投入）
     var amount = el('span', { class: 'amount', text: fmtNT(bal[n]) });
     var hero = el('div', { class: 'row hero' }, [
-      el('div', { class: 'row-label', text: '投資組合目前總資產' }),
-      el('div', { class: 'hero-line' }, [amount,
-        el('span', { class: 'chg ' + (dUp ? 'up' : 'down') + (animate ? ' fade' : '') }, [
-          el('span', { class: 'chg-lab', text: '本月損益' }),
-          el('b', { text: (dUp ? '▲ +' : '▼ -') + fmtNT(delta) }),
-          el('span', { text: pct(delta / bal[n - 1] * 100) })])]),
-      el('div', { class: 'hero-sub' }, [
-        el('span', { text: '累積報酬率 ' }),
-        el('b', { class: cUp ? 'up' : 'down', text: (cUp ? '▲ ' : '▼ ') + pct(cum / 1000) }),
-        el('span', { text: '（累積' + (cUp ? '獲利 +' : '虧損 -') + fmtNT(cum) + '）｜期初投入 NT$ 100,000' })])
+      el('div', { class: 'row-label', text: '投資組合目前總資產（參考市值）' }),
+      el('div', { class: 'hero-line' }, [amount]),
+      el('div', { class: 'sum-grid' }, [
+        el('div', { class: 'sum' }, [el('span', { class: 'sum-k', text: '投入本金' }), el('b', { text: fmtNT(100000) })]),
+        el('div', { class: 'sum' }, [el('span', { class: 'sum-k', text: '本月損益' }),
+          el('b', { class: (dUp ? 'up' : 'down') + (animate ? ' fade' : ''), text: (dUp ? '▲ +' : '▼ -') + fmtNT(delta) + '（' + pct(delta / bal[n - 1] * 100) + '）' })]),
+        el('div', { class: 'sum' }, [el('span', { class: 'sum-k', text: '累積損益' }),
+          el('b', { class: cUp ? 'up' : 'down', text: (cUp ? '+' : '-') + fmtNT(cum) })]),
+        el('div', { class: 'sum' }, [el('span', { class: 'sum-k', text: '累積報酬率' }),
+          el('b', { class: cUp ? 'up' : 'down', text: (cUp ? '▲ ' : '▼ ') + pct(cum / 1000) })])
+      ])
     ]);
-    var rows = [hero, el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '帳戶餘額走勢' }), lineChart(bal, n, animate)])];
+    var rows = [hero, el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '參考市值走勢' }), lineChart(bal, n, animate)])];
 
     // 2) 市場快訊（獲利組與虧損組句型相同、方向相反；是否給低透明組看由設定決定）
     var showNews = high || CFG.NEWS_FOR_LOW_TRANSPARENCY !== false;
@@ -391,6 +402,14 @@
     ].concat(msgs.map(function (m, i) { return el('div', { class: 'bubble' + (high && i === 0 ? ' decision' : '') + (animate ? ' fade d' + (i + 1) : ''), text: m }); })));
     rows.push(chat);
 
+    var adjust = high && G.decision[n - 1] === '再平衡';
+    if (adjust) {
+      // v1.5.0：高透明組再平衡當月另以「投資組合調整通知」呈現（銀行機器人理財常見做法）；內容即本月 AI 說明與調整後權重
+      rows.splice(rows.length - 1, 0, el('div', { class: 'row notice' }, [
+        el('div', { class: 'notice-head' }, [el('span', { class: 'notice-tag', text: '調整通知' }), el('span', { class: 'news-date', text: dateStr })]),
+        el('p', { class: 'notice-title', text: '投資組合調整通知：本月已完成自動再平衡' }),
+        el('p', { text: '調整後配置：' + roundAllocation(g, n).map(function (a) { return a[0] + ' ' + a[1] + '%'; }).join('、') + '。' })]));
+    }
     if (high) {
       rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '同類型穩健股債平衡基準' }),
         el('p', { text: '累積報酬率 ' + G.benchmark_cum[info.outcome][n - 1] + '（本組合 ' + pct(cum / 1000) + '）' })]));
@@ -403,7 +422,7 @@
     // 4) AI 顧問推播通知（從畫面上方滑入，點一下會捲到對話框）
     var push = el('div', { class: 'push', role: 'status' }, [
       el('div', { class: 'push-top' }, [el('span', { class: 'push-ico', text: '智' }), el('span', { text: '智富 AI 理財機器人' }), el('span', { class: 'push-time', text: '現在' })]),
-      el('div', { class: 'push-title', text: 'AI 理財顧問' }),
+      el('div', { class: 'push-title', text: adjust ? '投資組合調整通知' : 'AI 理財顧問' }),
       el('div', { class: 'push-body', text: msgs[0] })
     ]);
     push.addEventListener('click', function () { push.classList.remove('show'); chat.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
@@ -505,6 +524,10 @@
       }
       return row;
     });
+    // v1.5.0：報告開頭加上報告期間、投資方案與風險屬性（四組相同）
+    var S = T.game.setup || {};
+    rows.unshift(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '報告資訊' }),
+      kv('報告期間', fmtDate(monthDate(0)) + '－' + fmtDate(monthDate(NROUNDS))), kv('投資方案', S.plan || '智富 AI 穩健型組合'), kv('風險屬性', S.risk || '穩健型')]));
     var header = (G.header || '').replace(/^【|】$/g, '').split('｜');
     return appShell(header[1] || '', rows, { title: header[0] || '', date: fmtDate(monthDate(NROUNDS)) });
   }

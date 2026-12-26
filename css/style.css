@@ -180,3 +180,22 @@ input[type=range].untouched::-moz-range-thumb { opacity: 0; }
   .line-chart .lc-seg.grow { animation: none; stroke-dashoffset: 0 !important; }
   .push { transition: none; }
 }
+
+/* v1.5.0：3 步設定、總覽格、調整通知 */
+.step-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.step-no { width: 22px; height: 22px; border-radius: 50%; background: var(--brand); color: #fff; font-size: .78rem; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center; }
+.step-title { font-weight: 700; }
+.step-ok { margin-left: auto; font-size: .75rem; color: var(--muted); }
+.kv { display: flex; justify-content: space-between; gap: 12px; font-size: .92rem; padding: 2px 0; }
+.kv-k { color: var(--muted); white-space: nowrap; }
+.kv-v { text-align: right; font-weight: 600; }
+.sum-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 8px; }
+.sum { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.sum-k { font-size: .75rem; color: var(--muted); }
+.sum b { font-size: .98rem; }
+.sum b.up { color: var(--up); } .sum b.down { color: var(--down); }
+.notice { background: #f5f7fb; border-left: 3px solid var(--brand); padding-left: 10px; }
+.notice-head { display: flex; justify-content: space-between; font-size: .75rem; color: var(--muted); }
+.notice-tag { font-weight: 700; color: var(--brand); }
+.row p.notice-title { font-weight: 700; }
