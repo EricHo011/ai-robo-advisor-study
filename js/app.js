@@ -7,7 +7,7 @@
   'use strict';
   var CFG = window.EXP_CONFIG;
   var T = window.THESIS;
-  var APP_VERSION = '1.7.0';
+  var APP_VERSION = '1.9.0';
   var NROUNDS = 6;
   var LS_DONE = 'aiexp_completed_v1';
   var LS_PENDING = 'aiexp_pending_submission_v1';
@@ -46,6 +46,80 @@
     return o;
   }
   function portfolio() { return ((T.game.portfolios || {})[riskType()] || []).map(function (p) { var f = fundInfo(p[0]); f.weight = p[1]; return f; }); }
+  // ---------- v1.8.0：歷史回測（依風險屬性組合 × 獲利或虧損期間；資料在 content.js 的 game.backtest） ----------
+  function btPct(x, d) { d = d == null ? 1 : d; var v = Number(x.toFixed(d)); return (v > 0 ? '+' : v < 0 ? '-' : '') + Math.abs(v).toFixed(d) + '%'; }
+  function bt() {
+    // v1.9.0（依論文 3.1.3）：月末餘額＝月初餘額 ×（1＋組合月報酬）×（1 − 0.005／12）；計算保留原始精度，只在畫面顯示時四捨五入
+    var B = T.game.backtest, info = GROUPS[state.group] || GROUPS[1], key = riskType() + '|' + info.outcome;
+    if (bt.cache && bt.cache.key === key) return bt.cache;
+    var win = B.windows[info.outcome], s0 = B.months.indexOf(win.start);
+    var port = (T.game.portfolios || {})[riskType()] || [];
+    var sleeveOf = {}; (T.game.funds || []).forEach(function (f) { sleeveOf[f.key] = f.sleeve; });
+    var target = {}; port.forEach(function (p) { target[p[0]] = p[1] / 100; });
+    var feeRate = B.platform_fee_annual / 100 / 12;
+    var hold = {}; Object.keys(target).forEach(function (k) { hold[k] = 100000 * target[k]; });
+    function sum(o) { return Object.keys(o).reduce(function (a, k) { return a + o[k]; }, 0); }
+    function sleeveSum(o, sl) { return Object.keys(o).reduce(function (a, k) { return a + (sleeveOf[k] === sl ? o[k] : 0); }, 0); }
+    function sleevePct(o) { var t = sum(o); return SLEEVES.map(function (sl) { return sleeveSum(o, sl) / t * 100; }); }
+    var gross = 1, bal = [100000], months = [], feeNT = 0, rebal = null, fundCum = {}, fundGain = {};
+    Object.keys(target).forEach(function (k) { fundCum[k] = 1; fundGain[k] = 0; });
+    for (var n = 1; n <= NROUNDS; n++) {
+      var m = B.months[s0 + n - 1], R = B.monthly_returns[m];
+      if (n === B.rebalance_month) {
+        var tot = sum(hold), pre = sleevePct(hold), eqT = sleeveSum(target, SLEEVES[0]) * 100;
+        rebal = { pre: Math.round(pre[0] * 10) / 10, target: Math.round(eqT), up: pre[0] > eqT, preSleeves: pre, targetSleeves: sleevePct(target) };
+        Object.keys(target).forEach(function (k) { hold[k] = target[k] * tot; });
+      }
+      var start = sum(hold), sb = SLEEVES.map(function (sl) { return sleeveSum(hold, sl); });
+      var w0 = port.map(function (p) { return [p[0], hold[p[0]] / start * 100]; });
+      var gain = {};
+      Object.keys(hold).forEach(function (k) { gain[k] = hold[k] * R[k] / 100; hold[k] += gain[k]; fundCum[k] *= 1 + R[k] / 100; fundGain[k] += gain[k]; });
+      var sa = SLEEVES.map(function (sl) { return sleeveSum(hold, sl); });
+      var r = sum(gain) / start; gross *= 1 + r;
+      var fee = sum(hold) * feeRate; feeNT += fee;
+      Object.keys(hold).forEach(function (k) { hold[k] *= 1 - feeRate; });
+      bal.push(Math.round(sum(hold)));
+      months.push({ month: m, r: r * 100, fee: fee, sleeves: sa.map(function (v, i) { return sb[i] > 0 ? (v / sb[i] - 1) * 100 : null; }),
+        funds: port.map(function (p) { return [p[0], R[p[0]]]; }), w0: w0,
+        contrib: w0.map(function (w) { return [w[0], w[1] * R[w[0]] / 100]; }), startSleeves: sb.map(function (v) { return v / start * 100; }), endSleeves: sleevePct(hold) });
+    }
+    var net = sum(hold);
+    // 年化波動度（只記錄在資料表 bt_vol，畫面不顯示）：資料期間全部月份、固定目標權重之組合月報酬標準差 × √12
+    var all = B.months.map(function (m) { return port.reduce(function (a, p) { return a + p[1] / 100 * B.monthly_returns[m][p[0]]; }, 0); });
+    var mean = all.reduce(function (a, b) { return a + b; }, 0) / all.length;
+    var sd = Math.sqrt(all.reduce(function (a, b) { return a + (b - mean) * (b - mean); }, 0) / (all.length - 1));
+    bt.cache = { key: key, period: win.start + '~' + win.end, label: win.label, bal: bal, net: net, months: months, rebal: rebal,
+      grossPct: (gross - 1) * 100, netPct: (net / 100000 - 1) * 100, feeNT: Math.round(feeNT), vol: sd * Math.sqrt(12),
+      endWeights: port.map(function (p) { return [p[0], hold[p[0]] / net * 100]; }),
+      fundGain: port.map(function (p) { return [p[0], fundGain[p[0]]]; }),
+      fundCum: port.map(function (p) { return [p[0], (fundCum[p[0]] - 1) * 100]; }) };
+    return bt.cache;
+  }
+  function shortName(k) { var f = (T.game.funds || []).filter(function (x) { return x.key === k; })[0]; return f ? (f.short || f.name) : k; }
+  function fill(tpl, o) { return String(tpl).replace(/\{(\w+)\}/g, function (m0, k) { return o[k] != null ? o[k] : m0; }); }
+  function btMonthLabel(n) {
+    var B = T.game.backtest, b = bt();
+    if (B.show_period_in_task) { var m = b.months[n - 1] ? b.months[n - 1].month : ''; return m.replace('-', '/'); }
+    return '第 ' + n + ' 個月';
+  }
+  function sleeveList(arr) { return SLEEVES.map(function (sl, i) { return sl + ' ' + arr[i].toFixed(1) + '%'; }).join('、'); }
+  // v1.9.0：高透明組逐月揭露（論文附錄二：第 1 月期初持倉與平台費、第 2 月各基金貢獻、第 3 月季末權重差距、第 4 月調整前後、第 5 月調整後更新、第 6 月核對費用與報酬）
+  function monthDisclosure(b, n) {
+    var X = T.game.backtest.text, M = b.months[n - 1];
+    if (n === 1) return fill(X.m1, { holdings: M.w0.map(function (w) { return shortName(w[0]) + ' ' + w[1].toFixed(1) + '%'; }).join('、') });
+    if (n === 3) return fill(X.m3, { gaps: SLEEVES.map(function (sl, i) { return sl + ' ' + M.endSleeves[i].toFixed(1) + '%（目標 ' + typedAlloc()[i][1] + '%）'; }).join('、') });
+    if (n === 4 && b.rebal) return fill(X.m4, { moves: SLEEVES.map(function (sl, i) {
+      var a = b.rebal.preSleeves[i], t = typedAlloc()[i][1]; return sl + ' ' + a.toFixed(1) + '% → ' + t + '%（' + (a > t ? '減持' : a < t ? '增持' : '不變') + '）'; }).join('、') });
+    if (n === 6) return fill(X.m6, { fee: Math.round(b.feeNT).toLocaleString('en-US'), bal: b.bal[NROUNDS].toLocaleString('en-US'), net: btPct(b.netPct, 2) });
+    return fill(n === 2 ? X.m2 : X.m5, { r: btPct(M.r, 2) });
+  }
+  function reportVars() {
+    var b = bt(), up = b.netPct >= 0, pnl = Math.round(b.net) - 100000;
+    return { bal_end: Math.round(b.net).toLocaleString('en-US'), pnl_word: up ? '獲利' : '虧損', pnl_abs: Math.abs(pnl).toLocaleString('en-US'),
+      ret_net: btPct(b.netPct, 2), ret_gross: btPct(b.grossPct, 2), fee_nt: b.feeNT.toLocaleString('en-US'), risk: riskType(),
+      eq_pre: b.rebal ? b.rebal.pre.toFixed(1) : '', eq_target: b.rebal ? b.rebal.target : '' };
+  }
+
   function fmtNav(f) { return (f.nav != null ? Number(f.nav).toFixed(2) : '—') + ' ' + (f.ccy || '') + '（' + (f.nav_date || '') + '）'; }
 
   var PART_ORDER = ['第一部分', '第二部分', '第三部分', '第四部分', '第五部分'];
@@ -110,7 +184,18 @@
     nodes.forEach(function (n) { app.appendChild(n); });
     window.scrollTo(0, 0);
   }
-  function go(step) { state.step = step; saveState(); route(); }
+  function go(step) { state.step = step; saveState(); trackProgress(step); route(); }
+
+  // v1.7.1：分組後每到一個新頁面，背景回報一次頁面名稱（只記頁面名稱，不含任何作答），用來看受試者在哪裡離開
+  var TRACK_STEPS = { pretest: 1, scenario: 1, kyc: 1, assigning: 1, invest: 1, round: 1, report: 1, q1: 1, q2: 1, q3: 1, q4: 1, q5: 1, submit: 1 };
+  function trackProgress(step) {
+    if (DEMO || !state.sid || !TRACK_STEPS[step] || !CFG.GAS_URL) return;
+    var name = step === 'round' ? 'round' + (state.round || '') : step;
+    state.tracked = state.tracked || {};
+    if (state.tracked[name]) return;
+    state.tracked[name] = 1; saveState();
+    try { gasPost({ action: 'progress', sid: state.sid, step: name, test: IS_TEST ? '1' : '0' }).catch(function () {}); } catch (e) {}
+  }
 
   // ---------- 網路 ----------
   function withTimeout(p, ms) {
@@ -142,7 +227,8 @@
     if (DEMO) return Promise.resolve({ group: randomGroup(), method: 'demo_random' });
     var mode = CFG.ASSIGNMENT_MODE === 'random' ? 'random' : 'balanced';
     // v1.3.1：分組改走 POST（部分手機瀏覽器的 GET 呼叫到不了 Apps Script）
-    return gasPost({ action: 'assign', sid: state.sid, mode: mode, test: IS_TEST ? '1' : '0' })
+    // v1.8.0：分組移到風險屬性評估之後，依風險屬性分層平衡四組人數
+    return gasPost({ action: 'assign', sid: state.sid, mode: mode, test: IS_TEST ? '1' : '0', risk: riskType() })
       .then(function (r) {
         if (r && r.ok && GROUPS[r.group_id]) return { group: r.group_id, method: r.method || mode };
         throw new Error('bad response');
@@ -209,7 +295,7 @@
     btn.addEventListener('click', function () {
       if (!cb.checked) return;
       state.t.consent = now();
-      go(CFG.SCREEN_REQUIRE_INVESTMENT_EXPERIENCE ? 'screen' : 'assigning');
+      go(CFG.SCREEN_REQUIRE_INVESTMENT_EXPERIENCE ? 'screen' : 'pretest');
     });
     render([el('section', { class: 'card' }, [
       el('h1', { text: '研究說明與受試者知情同意書' })
@@ -230,7 +316,7 @@
         var v = state.answers.screen_D3;
         if (!v) { msg.textContent = '請先回答本題。'; block.classList.add('missing'); return; }
         state.screened = v === 1 ? 'out' : 'in';
-        go(v === 1 ? 'screen_out' : 'assigning');
+        go(v === 1 ? 'screen_out' : 'pretest');
       } })
     ])]);
   }
@@ -245,10 +331,10 @@
 
   function pageAssigning() {
     render([el('section', { class: 'card center' }, [el('p', { text: '系統準備中，請稍候…' }), el('div', { class: 'spinner' })])]);
-    if (state.group) { go('pretest'); return; }
+    if (state.group) { go('invest'); return; }
     assignGroup().then(function (r) {
       state.group = r.group; state.assignMethod = r.method; state.t.assigned = now();
-      go('pretest');
+      go('invest');
     });
   }
 
@@ -361,7 +447,7 @@
           if (missing.length) { msg.textContent = '尚有 ' + missing.length + ' 題未作答，請完成後再繼續。'; return; }
           var score = K.items.reduce(function (sum, it) { return sum + ans[it.id]; }, 0), type = '穩健';
           Object.keys(K.cutoffs).forEach(function (k) { if (score >= K.cutoffs[k][0] && score <= K.cutoffs[k][1]) type = k; });
-          state.kyc = { answers: ans, score: score, type: type }; state.t.kycEnd = now(); go('invest');
+          state.kyc = { answers: ans, score: score, type: type }; state.t.kycEnd = now(); go('assigning');
         } })]))
     ]);
   }
@@ -386,8 +472,7 @@
           el('ul', { class: 'fund-list' }, portfolio().map(function (f) {
             return el('li', {}, [el('div', { class: 'fund-name', text: f.name }), el('div', { class: 'fund-meta', text: f.category + '｜' + f.rr + '｜最新淨值 ' + fmtNav(f) })]);
           })),
-          kv('投資方式', '單筆投入'), el('div', { class: 'big' }, [el('span', { class: 'amount', text: fmtNT(100000) })]),
-          kv('交易日期', '今天 ' + fmtDate(new Date(now())))])
+          kv('投資方式', '單筆投入'), el('div', { class: 'big' }, [el('span', { class: 'amount', text: fmtNT(100000) })])])
       ], { tab: 1 }),
       el('div', { class: 'report-foot' }, [el('button', { class: 'btn', text: '確認投入 NT$ 100,000', onclick: function () {
         state.t.investConfirm = now(); state.t.gameStart = state.t.investConfirm; state.round = 1; go('round');
@@ -396,9 +481,10 @@
   }
 
   function lineChart(bal, n, animate) {
-    // 兩組使用相同座標軸（NT$ 86,000–114,000），僅畫到目前月份；每段依該月漲跌著色（台灣慣例：紅漲綠跌）
+    // 各組使用相同座標軸（NT$ 84,000–116,000；2022–2023 回測各組最低約 84,600、最高約 114,900），僅畫到目前月份；每段依該月漲跌著色（台灣慣例：紅漲綠跌）
     var svgNS = 'http://www.w3.org/2000/svg', W = 320, H = 150, L = 8, R = 8, Tp = 14, B = 22;
-    var lo = 86000, hi = 114000;
+    var lo = 84000, hi = 116000;
+    bal.forEach(function (v) { while (v < lo + 500 || v > hi - 500) { lo -= 2000; hi += 2000; } }); // 保險：資料超出時對稱放寬
     function X(i) { return L + i * (W - L - R) / NROUNDS; }
     function Y(v) { return Tp + (hi - v) * (H - Tp - B) / (hi - lo); }
     var svg = document.createElementNS(svgNS, 'svg');
@@ -413,7 +499,7 @@
     add('line', { x1: L, x2: W - R, y1: Y(100000), y2: Y(100000), class: 'base' });
     add('text', { x: W - R, y: Y(100000) - 4, 'text-anchor': 'end', class: 'lc-lab' }, '期初 100,000');
     for (var i = 0; i <= NROUNDS; i++) {
-      add('text', { x: X(i), y: H - 6, 'text-anchor': 'middle', class: 'lc-lab' + (i === n ? ' cur' : '') }, i === 0 ? '期初' : (monthDate(i).getMonth() + 1) + '月');
+      add('text', { x: X(i), y: H - 6, 'text-anchor': 'middle', class: 'lc-lab' + (i === n ? ' cur' : '') }, i === 0 ? '期初' : (T.game.backtest && T.game.backtest.show_period_in_task ? Number(bt().months[i - 1].month.slice(5)) + '月' : '第' + i + '月'));
     }
     for (var k = 1; k <= n; k++) {
       var x1 = X(k - 1), y1 = Y(bal[k - 1]), x2 = X(k), y2 = Y(bal[k]);
@@ -448,7 +534,7 @@
 
   function pageRound() {
     var n = state.round || 1, g = state.group, info = GROUPS[g], G = T.game;
-    var bal = G.balances[info.outcome];
+    var B = bt(), bal = B.bal, M = B.months[n - 1];
     var rt = state.roundTimes || (state.roundTimes = {});
     var firstView = !rt['r' + n + '_start'];
     if (firstView) { rt['r' + n + '_start'] = now(); saveState(); }
@@ -456,7 +542,7 @@
     var delta = bal[n] - bal[n - 1], cum = bal[n] - 100000;
     var dUp = delta >= 0, cUp = cum >= 0;
     var high = info.transparency === 'high';
-    var dateStr = fmtDate(monthDate(n));
+    var dateStr = btMonthLabel(n);
 
     // 1) 我的投資組合總覽（v1.5.0 銀行 App 版面；資訊與 v1.4 相同：總資產、本月損益、累積報酬、期初投入）
     var amount = el('span', { class: 'amount', text: fmtNT(bal[n]) });
@@ -475,45 +561,37 @@
     ]);
     var rows = [hero, el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '參考市值走勢' }), lineChart(bal, n, animate)])];
 
-    // 2) 市場快訊（獲利組與虧損組句型相同、方向相反；是否給低透明組看由設定決定）
-    var showNews = high || CFG.NEWS_FOR_LOW_TRANSPARENCY !== false;
-    if (showNews && G.news) {
-      rows.push(el('div', { class: 'row news' }, [
-        el('div', { class: 'news-head' }, [el('span', { class: 'news-tag', text: G.news_source || '市場快訊' }), el('span', { class: 'news-date', text: dateStr })]),
-        el('p', { class: 'news-title', text: G.news[info.outcome][n - 1] })]));
-    }
-
-    // 3) AI 顧問訊息（對話框）；內容與 v1.2.0 相同，只改呈現方式
-    var msgs = high ? ['本月決策：' + G.decision[n - 1] + '。', P(G.notes[info.outcome][n - 1])] : [G.low_text.replace(/^系統運作說明：/, '')];
+    // 2) AI 顧問訊息（對話框）。v1.9.0：依論文附錄二，高透明組為逐月揭露規則；低透明組為中性說明。不再顯示市場快訊。
+    var msgs = high ? [monthDisclosure(B, n)] : [G.low_text];
     var chat = el('div', { class: 'row chat', id: 'ai-chat' }, [
       el('div', { class: 'chat-head' }, [el('span', { class: 'chat-ava', text: 'AI' }), el('span', { text: 'AI 理財顧問' }), el('span', { class: 'news-date', text: dateStr })]),
-      el('div', { class: 'row-label sr', text: high ? 'AI 本月決策' : '系統運作說明' })
-    ].concat(msgs.map(function (m, i) { return el('div', { class: 'bubble' + (high && i === 0 ? ' decision' : '') + (animate ? ' fade d' + (i + 1) : ''), text: m }); })));
+      el('div', { class: 'row-label sr', text: high ? 'AI 本月說明' : '系統說明' })
+    ].concat(msgs.map(function (m, i) { return el('div', { class: 'bubble' + (animate ? ' fade d' + (i + 1) : ''), text: m }); })));
     rows.push(chat);
 
-    var adjust = high && G.decision[n - 1] === '再平衡';
+    var adjust = high && n === T.game.backtest.rebalance_month && B.rebal;
     if (adjust) {
-      // v1.5.0：高透明組再平衡當月另以「投資組合調整通知」呈現（銀行機器人理財常見做法）；內容即本月 AI 說明與調整後權重
       rows.splice(rows.length - 1, 0, el('div', { class: 'row notice' }, [
         el('div', { class: 'notice-head' }, [el('span', { class: 'notice-tag', text: '調整通知' }), el('span', { class: 'news-date', text: dateStr })]),
-        el('p', { class: 'notice-title', text: '投資組合調整通知：本月已完成自動再平衡' }),
-        el('p', { text: '調整後配置：' + roundAllocation(g, n).map(function (a) { return a[0] + ' ' + a[1] + '%'; }).join('、') + '。' })]));
+        el('p', { class: 'notice-title', text: '投資組合調整通知：本月初已依目標權重調整持倉' }),
+        el('p', { text: '調整前：' + sleeveList(B.rebal.preSleeves) + '。' }),
+        el('p', { text: '調整後：' + sleeveList(B.rebal.targetSleeves) + '。' })]));
     }
     if (high) {
-      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: P('同類型穩健股債平衡基準') }),
-        el('p', { text: '累積報酬率 ' + G.benchmark_cum[info.outcome][n - 1] + '（本組合 ' + pct(cum / 1000) + '）' })]));
-      var alloc = roundAllocation(g, n);
-      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '目前資產配置權重' }),
-        el('p', { text: alloc.map(function (a) { return a[0] + ' ' + a[1] + '%'; }).join('、') + '。' }), pieChart(alloc, 'gamePieInteractions')]));
-      // v1.6.0：高透明組另列持有基金明細（權重、風險等級、經理費、最新淨值、今年以來報酬）
-      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '持有基金明細' }),
-        el('table', { class: 'fund-table' }, [el('thead', {}, [el('tr', {}, ['基金', '權重', '等級', '經理費'].map(function (h) { return el('th', { text: h }); }))]),
-          el('tbody', {}, portfolio().map(function (f) {
-            return el('tr', {}, [el('td', {}, [el('div', { text: f.name }), el('div', { class: 'fund-meta', text: '淨值 ' + fmtNav(f) + '｜今年以來 ' + f.ytd + '（' + f.ytd_date + '）' })]),
-              el('td', { text: f.weight + '%' }), el('td', { text: f.rr }), el('td', { text: f.fee })]);
-          }))]),
-        el('p', { class: 'fund-meta', text: '基金資料來源：公開資料（' + (state.fundLive ? '淨值每日更新' : '資料日期如上') + '）。' })]));
-      if (n === 1) rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '透明費用揭露' }), el('p', { text: G.fee })]));
+      // 各檔基金月初權重、本月報酬與貢獻（百分點）；合計＝扣平台費前之組合月報酬
+      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '本月各基金損益貢獻（依月初持倉）' }),
+        el('table', { class: 'fund-table contrib' }, [
+          el('thead', {}, [el('tr', {}, ['基金', '月初權重', '本月報酬', '貢獻'].map(function (h) { return el('th', { text: h }); }))]),
+          el('tbody', {}, M.w0.map(function (w, i) {
+            var r = M.funds[i][1], c = M.contrib[i][1];
+            return el('tr', {}, [el('td', { text: shortName(w[0]) }), el('td', { text: w[1].toFixed(1) + '%' }),
+              el('td', { class: r >= 0 ? 'up' : 'down', text: btPct(r) }), el('td', { class: c >= 0 ? 'up' : 'down', text: (c >= 0 ? '+' : '-') + Math.abs(c).toFixed(2) + ' 個百分點' })]);
+          }).concat([el('tr', { class: 'total' }, [el('td', { text: '合計（扣平台費前）' }), el('td', { text: '100%' }), el('td', { text: '' }),
+            el('td', { class: M.r >= 0 ? 'up' : 'down', text: btPct(M.r, 2) })])]))]),
+        el('p', { class: 'fund-meta', text: T.game.backtest.text.table_note })]));
+      var alloc = SLEEVES.map(function (sl, i) { return [sl, Math.round(M.startSleeves[i] * 10) / 10]; });
+      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '月初資產配置權重' }),
+        el('p', { text: alloc.map(function (a) { return a[0] + ' ' + a[1].toFixed(1) + '%'; }).join('、') + '。' }), pieChart(alloc, 'gamePieInteractions')]));
     }
 
     // 4) AI 顧問推播通知（從畫面上方滑入，點一下會捲到對話框）
@@ -602,31 +680,35 @@
   }
 
   function reportCard(g) {
-    var G = T.groups[g], info = GROUPS[g];
-    var up = info.outcome === 'gain';
-    var rows = G.bullets.map(function (raw) {
-      var parts = splitLabel(displayBullet(P(raw))), label = parts[0], body = parts[1];
-      var row = el('div', { class: 'row' }, [el('div', { class: 'row-label', text: label })]);
-      if (label.indexOf('總資產') >= 0) {
-        var m = body.match(/^(NT\$ [\d,]+)(.*)$/);
-        row.appendChild(el('div', { class: 'big' }, [el('span', { class: 'amount', text: m ? m[1] : body }), el('span', { class: 'sub', text: m ? m[2] : '' })]));
-      } else if (label.indexOf('累積報酬率') >= 0) {
-        var m2 = body.match(/^([▲▼] [+\-][\d.]+%)(.*)$/);
-        row.appendChild(el('div', { class: 'big ' + (up ? 'up' : 'down') }, [el('span', { class: 'amount', text: m2 ? m2[1] : body }), el('span', { class: 'sub', text: m2 ? m2[2] : '' })]));
-      } else if (label.indexOf('資產配置權重') >= 0) {
-        row.appendChild(el('p', { text: body }));
-        row.appendChild(pieChart(typedAlloc()));
-      } else {
-        row.appendChild(el('p', { text: body }));
-      }
-      return row;
-    });
-    // v1.5.0：報告開頭加上報告期間、投資方案與風險屬性（四組相同）
+    // v1.9.0：依論文附錄二之半年度績效報告文字；高透明組另列持倉、損益貢獻、再平衡與費用（表3.1）
+    var G = T.groups[g], info = GROUPS[g], RV = reportVars(), b = bt();
+    var up = b.netPct >= 0, high = info.transparency === 'high';
+    var rows = [];
     var S = T.game.setup || {};
-    rows.unshift(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '報告資訊' }),
-      kv('報告期間', fmtDate(monthDate(0)) + '－' + fmtDate(monthDate(NROUNDS))), kv('投資方案', P(S.plan || '智富 AI 穩健型組合')), kv('風險屬性', riskType() + '型')]));
+    rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '報告資訊' }),
+      kv('投資方案', P(S.plan || '智富 AI 穩健型組合')), kv('風險屬性', riskType() + '型'), kv('報告期間', '投入後六個月')]));
+    rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '投資組合目前總資產' }),
+      el('div', { class: 'big' }, [el('span', { class: 'amount', text: fmtNT(Math.round(b.net)) }), el('span', { class: 'sub', text: '（期初投入 NT$ 100,000）' })])]));
+    rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '扣費後報酬率' }),
+      el('div', { class: 'big ' + (up ? 'up' : 'down') }, [el('span', { class: 'amount', text: (up ? '▲ ' : '▼ ') + btPct(b.netPct, 2) }),
+        el('span', { class: 'sub', text: '（帳面' + RV.pnl_word + ' ' + (up ? '+' : '-') + 'NT$ ' + RV.pnl_abs + '）' })])]));
+    rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '半年度說明' })].concat(G.lines.map(function (raw) { return el('p', { text: P(fill(raw, RV)) }); }))));
+    if (high) {
+      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '期末持倉與半年損益貢獻' }),
+        el('table', { class: 'fund-table contrib' }, [
+          el('thead', {}, [el('tr', {}, ['基金', '期末權重', '半年損益（元）'].map(function (h) { return el('th', { text: h }); }))]),
+          el('tbody', {}, b.endWeights.map(function (w, i) {
+            var v = Math.round(b.fundGain[i][1]);
+            return el('tr', {}, [el('td', { text: shortName(w[0]) }), el('td', { text: w[1].toFixed(1) + '%' }), el('td', { class: v >= 0 ? 'up' : 'down', text: (v >= 0 ? '+' : '-') + Math.abs(v).toLocaleString('en-US') })]);
+          }).concat([el('tr', {}, [el('td', { text: '平台費（年率 0.50%）' }), el('td', { text: '' }), el('td', { class: 'down', text: '-' + b.feeNT.toLocaleString('en-US') })]),
+            el('tr', { class: 'total' }, [el('td', { text: '扣費後合計' }), el('td', { text: '100%' }), el('td', { class: up ? 'up' : 'down', text: (up ? '+' : '-') + RV.pnl_abs })])]))]),
+        el('p', { class: 'fund-meta', text: '各檔損益為六個月內依實際持倉計算之損益合計（扣平台費前）；合計數因四捨五入可能有 1 元差異。' })]));
+      var endAlloc = SLEEVES.map(function (sl, i) { return [sl, Math.round(b.months[NROUNDS - 1].endSleeves[i] * 10) / 10]; });
+      rows.push(el('div', { class: 'row' }, [el('div', { class: 'row-label', text: '期末資產配置權重' }),
+        el('p', { text: endAlloc.map(function (a) { return a[0] + ' ' + a[1].toFixed(1) + '%'; }).join('、') + '。' }), pieChart(endAlloc)]));
+    }
     var header = P(G.header || '').replace(/^【|】$/g, '').split('｜');
-    return appShell(header[1] || '', rows, { title: header[0] || '', date: fmtDate(monthDate(NROUNDS)) });
+    return appShell(header[1] || '', rows, { title: header[0] || '', date: '第 6 個月末' });
   }
 
   var timerHandle = null;
@@ -815,9 +897,13 @@
       risk_score: (state.kyc && state.kyc.score) || '', risk_type: (state.kyc && state.kyc.type) || '',
       kyc_seconds: secs(t.kycStart, t.kycEnd),
       pretest_seconds: secs(t.ptStart, t.ptEnd),
+      bt_period: state.group && state.kyc ? bt().period : '', bt_return_gross: state.group && state.kyc ? bt().grossPct.toFixed(2) : '',
+      bt_fee_nt: state.group && state.kyc ? bt().feeNT : '', bt_return_net: state.group && state.kyc ? bt().netPct.toFixed(2) : '',
+      bt_end_balance: state.group && state.kyc ? Math.round(bt().net) : '', bt_vol: state.group && state.kyc ? bt().vol.toFixed(2) : '',
+      bt_data: (T.game.backtest && T.game.backtest.data_period) || '',
       fund_data_source: state.fundLive ? 'live' : 'snapshot',
       fund_data_date: state.fundLive ? String(state.fundLive.updated_at || '').slice(0, 19) : '',
-      news_shown: state.group ? ((GROUPS[state.group].transparency === 'high' || CFG.NEWS_FOR_LOW_TRANSPARENCY !== false) ? 1 : 0) : '',
+      news_shown: state.group ? 0 : '', // v1.9.0 起不再顯示市場快訊
       prior_completion_flag: state.priorFlag ? 1 : 0,
       screen_D3: a.screen_D3 || '',
       device_type: /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ? 'mobile' : 'desktop',
@@ -884,7 +970,7 @@
   }
 
   function warnLeave(e) {
-    if (['pretest', 'scenario', 'kyc', 'invest', 'round', 'report', 'q1', 'q2', 'q3', 'q4', 'q5', 'submit'].indexOf(state.step) >= 0) { e.preventDefault(); e.returnValue = ''; }
+    if (['pretest', 'scenario', 'kyc', 'assigning', 'invest', 'round', 'report', 'q1', 'q2', 'q3', 'q4', 'q5', 'submit'].indexOf(state.step) >= 0) { e.preventDefault(); e.returnValue = ''; }
   }
   window.addEventListener('beforeunload', warnLeave);
 

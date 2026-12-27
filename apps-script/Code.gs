@@ -10,10 +10,13 @@
  * 工作表：
  *   Responses        正式資料（每位完成者一列）
  *   Responses_TEST   測試資料（網址加 ?test=1 時寫入這裡，不影響正式分組人數）
- *   Assignments      分組紀錄（用來平衡四組人數）
+ *   Assignments      分組紀錄（用來平衡四組人數；v1.8.0 起多 risk_type 欄，依風險屬性分層平衡）
+ *   Progress         每位受試者最後走到哪一頁（v1.8.0；只記頁面名稱，不含作答）
  *   Funds            真實基金每日淨值快取（v1.6.0；由 refreshFunds 每天自動更新）
  *
  * v1.7.0 新增：作答資料多 4 欄（PT1–PT3 前測、pretest_seconds），加在最後面。
+ * v1.8.0 新增：作答資料多 7 欄（bt_period、bt_return_gross、bt_fee_nt、bt_return_net、bt_end_balance、bt_vol、bt_data：
+ *   每位受試者實際看到的歷史回測期間與報酬），加在最後面；分組改在風險屬性評估之後，依風險屬性分層平衡。
  * v1.6.0 新增：
  *   - 作答資料多 13 欄（KYC1–KYC8、風險分數與類型、KYC 秒數、基金資料來源與日期），加在最後面。
  *   - refreshFunds：從集保結算所「境外基金淨值」開放資料（政府資料開放平臺 11641）抓網站用到的 5 檔基金最新淨值。
@@ -28,6 +31,9 @@ var CONFIG = {
 var SHEET_RESP = 'Responses';
 var SHEET_TEST = 'Responses_TEST';
 var SHEET_ASSIGN = 'Assignments';
+var SHEET_PROGRESS = 'Progress';
+var PROGRESS_HEADERS = ['session_id', 'first_at', 'last_step', 'last_step_at', 'is_test'];
+var RISK_TYPES = ['保守', '穩健', '積極'];
 
 var HEADERS = [
   'server_received_at', 'session_id', 'status', 'is_test', 'app_version',
@@ -52,7 +58,9 @@ var HEADERS = [
   'KYC1', 'KYC2', 'KYC3', 'KYC4', 'KYC5', 'KYC6', 'KYC7', 'KYC8', 'risk_score', 'risk_type', 'kyc_seconds',
   'fund_data_source', 'fund_data_date',
   // v1.7.0 新增（前測：AI 理財信任傾向 3 題；放在最後，舊欄位位置不變）
-  'PT1', 'PT2', 'PT3', 'pretest_seconds'
+  'PT1', 'PT2', 'PT3', 'pretest_seconds',
+  // v1.8.0 新增（歷史回測：受試者看到的期間、扣費前後報酬、平台費金額、期末金額、年化波動度、資料期間）
+  'bt_period', 'bt_return_gross', 'bt_fee_nt', 'bt_return_net', 'bt_end_balance', 'bt_vol', 'bt_data'
 ];
 var SHEET_FUNDS = 'Funds';
 var FUND_HEADERS = ['key', 'fund_name', 'nav_date', 'nav', 'currency', 'isin', 'updated_at'];
@@ -67,7 +75,7 @@ var FUND_TARGETS = [
   { key: 'ggov',  req: ['摩根', '環球政府債券'], pref: ['A股', '美元對沖', '累計'],   exc: ['派息', '分派', '數位'] },
   { key: 'usdmm', req: ['摩根', '美元', '貨幣'], pref: ['A股', '累計', '浮動'],       exc: ['數位', '分派', '派息'] }
 ];
-var ASSIGN_HEADERS = ['assigned_at', 'session_id', 'group_id', 'method', 'is_test', 'completed_at'];
+var ASSIGN_HEADERS = ['assigned_at', 'session_id', 'group_id', 'method', 'is_test', 'completed_at', 'risk_type'];
 
 // 各欄允許的值，避免有人亂送資料
 var LIKERT = ['PT1', 'PT2', 'PT3', 'MC2', 'MC3', 'MT1', 'MT2', 'MT3', 'CT1', 'CT2', 'CT3', 'CT4', 'AT1', 'AC1', 'AT2', 'AT3', 'AT4',
@@ -82,6 +90,7 @@ function setup() {
   ensureSheet_(ss, SHEET_TEST, HEADERS);
   ensureSheet_(ss, SHEET_ASSIGN, ASSIGN_HEADERS);
   ensureSheet_(ss, SHEET_FUNDS, FUND_HEADERS);
+  ensureSheet_(ss, SHEET_PROGRESS, PROGRESS_HEADERS);
   return 'OK';
 }
 
@@ -98,6 +107,9 @@ function ensureSheet_(ss, name, headers) {
   return sh;
 }
 
+/** 後端版本：網址加 ?action=ping 會回傳，用來確認線上部署的是哪一版 */
+var CODE_VERSION = '1.9.0';
+
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -105,9 +117,9 @@ function json_(obj) {
 function doGet(e) {
   var p = (e && e.parameter) || {};
   try {
-    if (p.action === 'assign') return json_(assign_(String(p.sid || ''), p.mode === 'random' ? 'random' : 'balanced', p.test === '1'));
-    if (p.action === 'ping') return json_({ ok: true });
-    return json_({ ok: true, message: 'AI experiment endpoint' });
+    if (p.action === 'assign') return json_(assign_(String(p.sid || ''), p.mode === 'random' ? 'random' : 'balanced', p.test === '1', String(p.risk || '')));
+    if (p.action === 'ping') return json_({ ok: true, code_version: CODE_VERSION });
+    return json_({ ok: true, message: 'AI experiment endpoint', code_version: CODE_VERSION });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
@@ -118,7 +130,8 @@ function doPost(e) {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (body.action === 'submit') return json_(submit_(body.data || {}));
     if (body.action === 'funds') return json_(getFunds_());
-    if (body.action === 'assign') return json_(assign_(String(body.sid || ''), body.mode === 'random' ? 'random' : 'balanced', String(body.test) === '1'));
+    if (body.action === 'assign') return json_(assign_(String(body.sid || ''), body.mode === 'random' ? 'random' : 'balanced', String(body.test) === '1', String(body.risk || '')));
+    if (body.action === 'progress') return json_(progress_(String(body.sid || ''), String(body.step || ''), String(body.test) === '1'));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
@@ -127,7 +140,8 @@ function doPost(e) {
 
 function validSid_(sid) { return /^[0-9a-f-]{36}$/i.test(sid); }
 
-function assign_(sid, mode, isTest) {
+function assign_(sid, mode, isTest, risk) {
+  risk = RISK_TYPES.indexOf(risk) >= 0 ? risk : '';
   if (!validSid_(sid)) return { ok: false, error: 'bad session id' };
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -148,6 +162,7 @@ function assign_(sid, mode, isTest) {
       var cutoff = Date.now() - CONFIG.PENDING_MINUTES * 60 * 1000;
       rows.forEach(function (r) {
         if (Number(r[4]) === 1) return; // 測試資料不計
+        if (risk && String(r[6] || '') !== risk) return; // v1.8.0：只和同一風險屬性的人比較人數
         var g = Number(r[2]);
         if (g < 1 || g > 4) return;
         var done = r[5] !== '' && r[5] != null;
@@ -157,9 +172,9 @@ function assign_(sid, mode, isTest) {
       var min = Math.min(counts[1], counts[2], counts[3], counts[4]);
       var cands = [1, 2, 3, 4].filter(function (g) { return counts[g] === min; });
       group = cands[Math.floor(Math.random() * cands.length)];
-      method = 'server_balanced';
+      method = risk ? 'server_balanced_by_risk' : 'server_balanced';
     }
-    sh.appendRow([new Date(), sid, group, method, isTest ? 1 : 0, '']);
+    sh.appendRow([new Date(), sid, group, method, isTest ? 1 : 0, '', risk]);
     return { ok: true, group_id: group, method: method };
   } finally {
     lock.releaseLock();
@@ -225,18 +240,40 @@ function markCompleted_(ss, sid) {
   if (found) sh.getRange(found.getRow(), 6).setValue(new Date());
 }
 
+// v1.8.0（含 v1.7.1 的做法）：記錄每位受試者最後走到哪一頁，寫在 Progress 工作表（只記頁面名稱，不含任何作答）
+function progress_(sid, step, isTest) {
+  if (!validSid_(sid) || !/^[a-z0-9_]{1,16}$/.test(step)) return { ok: false, error: 'bad input' };
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return { ok: false, error: 'busy' };
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sh = ensureSheet_(ss, SHEET_PROGRESS, PROGRESS_HEADERS);
+    var found = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).createTextFinder(sid).matchEntireCell(true).findNext() : null;
+    if (found) sh.getRange(found.getRow(), 3, 1, 2).setValues([[step, new Date()]]);
+    else sh.appendRow([sid, new Date(), step, new Date(), isTest ? 1 : 0]);
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** 在編輯器執行，可在「執行紀錄」看到四組目前人數（已完成 / 已分派） */
 function showCounts() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(SHEET_ASSIGN);
   var rows = sh && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ASSIGN_HEADERS.length).getValues() : [];
-  var done = [0, 0, 0, 0, 0], all = [0, 0, 0, 0, 0];
+  var done = [0, 0, 0, 0, 0], all = [0, 0, 0, 0, 0], byRisk = {};
   rows.forEach(function (r) {
     if (Number(r[4]) === 1) return;
     all[Number(r[2])]++;
-    if (r[5] !== '') done[Number(r[2])]++;
+    if (r[5] !== '') {
+      done[Number(r[2])]++;
+      var k = String(r[6] || '未分層');
+      byRisk[k] = byRisk[k] || [0, 0, 0, 0, 0]; byRisk[k][Number(r[2])]++;
+    }
   });
   for (var g = 1; g <= 4; g++) Logger.log('組別 ' + g + '：已完成 ' + done[g] + ' / 已分派 ' + all[g]);
+  Object.keys(byRisk).forEach(function (k) { Logger.log(k + '：已完成 組1 ' + byRisk[k][1] + '／組2 ' + byRisk[k][2] + '／組3 ' + byRisk[k][3] + '／組4 ' + byRisk[k][4]); });
 }
 
 // ---------- v1.6.0：真實基金每日淨值 ----------
